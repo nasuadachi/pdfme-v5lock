@@ -15,6 +15,27 @@ describe('multiVariableText property panel', () => {
     document.body.replaceChildren();
   });
 
+  it('ignores a Text schema when the old widget renders after a type change', async () => {
+    const { propPanel: textPropPanel } = await import('../src/text/propPanel.js');
+    const widget = propPanel.widgets?.mapDynamicVariables;
+    const rootElement = document.createElement('div');
+    const changeSchemas = jest.fn();
+
+    expect(widget).toBeDefined();
+    expect(() =>
+      widget!({
+        rootElement,
+        activeSchema: { ...textPropPanel.defaultSchema, id: 'text-test' },
+        changeSchemas,
+        i18n: (key: string) => key,
+        options: {},
+      } as never),
+    ).not.toThrow();
+
+    expect(changeSchemas).not.toHaveBeenCalled();
+    expect(rootElement.childElementCount).toBe(0);
+  });
+
   it('recovers when the placeholder field is committed after its widget', async () => {
     const widget = propPanel.widgets?.mapDynamicVariables;
     const formElement = document.createElement('form');

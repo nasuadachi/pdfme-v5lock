@@ -6,6 +6,9 @@ import { getVariableNames } from './variables.js';
 const mapDynamicVariables = (props: PropPanelWidgetProps) => {
   const { rootElement, changeSchemas, activeSchema, i18n, options } = props;
 
+  // The Designer can briefly render this widget with the new schema after a type change.
+  if (activeSchema.type !== 'multiVariableText') return;
+
   const mvtSchema = activeSchema as unknown as MultiVariableTextSchema;
   const text = mvtSchema.text || '';
   const variables = JSON.parse(mvtSchema.content || '{}') as Record<string, string>;
