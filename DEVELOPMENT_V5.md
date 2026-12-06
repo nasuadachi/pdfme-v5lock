@@ -1,285 +1,129 @@
-# Development Guide (v5)
+# pdfme v5lock 開発ガイド
 
-PdfMe 5.5.10からフォーク  
-6系で私が必要と思われるパッチを当てていく  
-主にmacOSでテストしています。Safariの行頭BackspaceのイベントはiPadOSシミュレーターでも確認しています（iPad実機は別途確認）。
+`nasu/v5.5` は upstream の `pdfme@5.5.10` を基に、必要な v6 系の修正と、subkarte などの利用アプリ向けの独自機能を保守するブランチです。このガイドは **`5.5.11-v5lock.18`（2026年12月5日公開）** に対応します。7つの `@pdfme/*` パッケージを同じ版で配布します。[v5lock.18 のリリースと配布物](https://github.com/nasuadachi/pdfme-v5lock/releases/tag/5.5.11-v5lock.18)
 
-## v5lock独自機能: 本文を次の入力欄へ送る（v5lock.10）
+## v5lock.16 から .18 までの変更
 
-識別名: `V5LOCK-CUSTOM-20261005-TEXT-FLOW`。これは本家v5のText/Formにはない、subkarteのノート・書類向けの追加機能です。バックポートではなく、このフォークで独自実装しています。詳細とAPI例は [TEXT_FLOW.md](TEXT_FLOW.md) を参照してください。
+| 版 | 開発・組み込み時に確認する変更 |
+| --- | --- |
+| `.16` | Form で `textFlow.crossPage` と `textFlow.overflow` を個別に指定できます。文書全体への分配と `'truncate'` を組み合わせると、複数ページにわたる音声入力で収まった本文を確定し、超過分をアプリで受け取れます。 |
+| `.17` | `crossPage: true` では、欄をまたぐ入力・矢印キー・Backspace・Undo/Redo で実際にカーソルが移ったページを Preview が表示します。ページボタンと同じ経路で `onPageChange` を通知します。 |
+| `.18` | Designer で `multiVariableText` から Text などに型を変更すると画面が白くなる問題を修正しました。切り替え直後に古いプロパティパネルが呼ばれても、新しい欄の `content` を変数データとして JSON 解析する前に処理を終了します。 |
 
-| 項目 | 本家v5の動作 | v5lockの追加動作（有効化したFormのみ） |
-| --- | --- | --- |
-| 本文入力 | 各text欄を独立して編集し、基本的にblurで変更通知 | 入力・貼り付け・実際の改行を伴う音声入力を処理し、同じページ内の後続欄へ分配 |
-| 対象と順序 | 本文の段番号・上限という名前規則はない | `type: "text"` の編集可能な `textN` / `textN-上限` を数値の行番号順に使用。ゼロ埋めは保持 |
-| 上限 | dynamicFontSizeなどによる欄内の文字サイズ調整 | 未指定20、移動先の欄ごとの上限。ASCII・半角カナ0.5、全角・CJK・絵文字1。書記素の途中で切らない |
-| 改行と既存本文 | 一つの欄の中に保持 | 明示改行で段を分け、長い行をさらに分割。後続の既存本文は下へ押し出す。空行はその位置に保持する |
-| 保存済みの長文 | 欄内で保持 | 読み込み時に上限超過・改行入りだった本文は、編集後も分割せず保持 |
-| 旧項目名の保存データ | 完全な項目名のキーを参照 | 現在キーが無い場合だけ、末尾の上限を除いた旧キーを補完。現在キーの空文字を優先し、旧キーや対象外の値も保持 |
-| 複数欄の更新 | setInputsによる再描画 | 入力DOMを保持して一括確定し、その後にonChangeInputを通知。IME確定まで分配・フォーカス移動を待つ |
-| 容量超過 | 段間分配なし | 新しい入力自体が収まらなければ全体を取消。既存末尾の破棄は操作前の永続保存が成功した場合だけ許可。失敗時は本文を戻す |
+## セットアップとビルド
 
-### 有効化・保存・PDF出力
+初回は保守ブランチを指定してクローンします。
 
-- `options.textFlow.enabled: true` で有効化。新しいschema.typeやテンプレート属性への移行は不要です。無効なFormと対象外の欄は従来の入力経路を使います。
-- 日付・担当者などは移動せず、本文だけを移動します。ページをまたがず、そのページの最後の対象欄で容量を判定します。
-- `onBeforeDiscard` は操作前の固定snapshotを受け取り、永続保存の成功後に完了します。保存待ち中の暫定本文と公開入力値を分離し、後続入力を順番に確定します。保存失敗時は待機中の本文操作を取り消し、独立した対象外欄の編集は保持します。
-- `Form.whenInputsSettled()` を追加しました。通常の保存・PDF出力・画面離脱はこれを待ってから入力値を取得します。押し出し前の保存hook自身は待機せず、渡されたsnapshotを保存します。
-- 本文のUndo/Redoは複数段を一つの操作として扱います。通知用の `onNotice` も追加しています。
-- 旧キー補完はForm/Viewerの読み込みとGeneratorの必須項目検査前に共通適用します。Generatorでも `options.textFlow.enabled: true` を指定します。保存・PDF生成には現在の項目名を使います。
-
-### v5lock.12の修正（issue #698 の追加要望）
-
-- 自動折返しでつながった本文を、途中の行への挿入・削除後に再分配します。挿入で増えた文字は後続行へ押し出し、削除で空いた幅には後続行の文字を繰り上げます。明示改行で分けた段落は連結しません。
-- 自動折返しの境界を入力値の `__pdfme_text_flow_soft_after` にページの対象欄構成とともに記録します。フォームの保存・再読み込み・Undo/Redoで境界を引き継ぎます。このキーは表示欄ではなく、PDFの本文描画にも使いません。
-- 既存の保存データには境界の区別がないため、メタデータがない行はすべて独立した段落として扱います。20文字ちょうどで終わる既存行も自動的には次行と連結しません。
-- 入力した文字自体がページに収まらない場合は操作を取り消します。再分配によって既存の末尾本文が押し出される場合は、従来の `onBeforeDiscard` で操作前の入力値と履歴を保存してから確定します。IME中のDOMとフォーカスを保持します。
-- Commonの分配計算、UIの状態管理、Formの確定値・変更通知、Textの遅延入力とカーソルを回帰テストで確認します。公開前にローカルtarballをsubkarteで検証し、その後で7パッケージを同一版のGitHub Releaseへ載せます。
-
-### v5lock.13の修正: 次段の行頭で Backspace
-
-- 2段目以降の先頭で Backspace を押すと、前段末尾の1書記素を削除し、現在の段の本文を前の段落へ連結して上限に従い再分配します。たとえば前段が `甲乙丙欄`、次段が `だけです`、上限4文字なら、操作後は `甲乙丙だ` / `けです` となり、カーソルは `だ` の直前へ移ります。
-- 現在の段が完全に空欄でも、行頭の Backspace は前段末尾の1書記素を削除し、カーソルを前段の削除位置へ移します。空欄は詰め、さらに下の既存本文があれば上へ繰り上げます。前段が1文字だけの場合は削除位置の0文字目へカーソルを移します。
-- 自動折返しだけでなく、明示改行やメタデータのない保存済み行も、この Backspace 操作をした場合に限って連結します。通常の再分配では独立した段落として扱う従来の仕様を維持します。絵文字などは書記素単位で削除します。
-- 別々の contenteditable 欄をまたぐため、Text から Common の分配計算へ行頭 Backspace を明示して渡します。UI の一括更新、カーソル移動、Undo/Redo に乗せて処理します。ローカルビルドをsubkarteへ反映して実Formで検証しました。
-- Mac Safari と iPad Safari（iOS 18.3.1、日本語かなソフトウェアキーボード）では、2行目の先頭で Backspace／「削除」を押しても `beforeinput` と `input` が発火せず、`keydown` の `key: "Backspace"` だけが発火することを実測しました。行頭の `keydown` でも既定動作を止め、同じ段間削除処理を呼びます。`beforeinput` が届くブラウザでも二重削除を防ぎます。IME変換中、選択範囲がある場合、行の途中では通常の入力処理に任せます。
-
-### v5lock.13の修正: 行末の Enter で空段を挿入
-
-- 本文欄の末尾で Enter を押すと、次の段を空欄として確保し、そこへカーソルを移します。後続の既存本文は自動折返しの続きも含めて一段下へ送り、最終段からあふれた本文は従来の `onBeforeDiscard` による操作前保存が成功した場合に破棄します。
-- 自動折返しの続きが次段に保存されていても、その文字を新しい空段へ流し込まず、空段の下へ移します。Enter でできた境界は明示改行として扱い、その後の通常編集で上下の本文を自動連結しません。
-- Common の分配計算と Text の `insertParagraph` / `insertLineBreak` 入力、subkarte の実Formで空段・押し出し・カーソル・Undoを検証しました。
-- Mac Safari と iPad Safari（iOS 18.3.1、日本語かなキーボード）では、行末の改行後に編集DOMが `本文<br><br>` になり、最後の `<br>` はカーソル用です。これを本文の2個目の改行として数えていたため、空段の挿入が起きませんでした。最後の補助 `<br>` を除外して、実際の改行とカーソル位置を一致させます。
-- すでに空いている段の行末で続けて Enter を押しても、挿入モードとして次段を空けます。既存の空段も含めて下へ1段ずつ送り、末尾の本文が押し出される場合は従来の保存hookを通します。
-
-### v5lock.15の修正: 短い前段の行頭 Backspace で文字を残す
-
-- 本文のある段の先頭で Backspace を押したとき、直前の段がその欄の文字数上限に達していれば、従来どおり前段末尾の1書記素を削除して連結します。独立した段落の前段が上限未満なら段の境界だけを消し、前段末尾の文字を残して本文を再分配します。上限は未指定なら20、指定があれば各欄の値を使い、半角文字は全角換算0.5で判定します。
-- たとえば上限4の前段が `甲乙丙`、次段が `だけです` なら、行頭 Backspace 後は `甲乙丙だ` / `けです` となり、`丙` は消えません。前段が `甲乙丙欄` で満杯なら、従来どおり `欄` を消して連結します。
-- 自動折返しの境界には消すべき明示改行がないため、前段が半角分だけ上限未満でも従来どおり前段末尾の1書記素を削除します。たとえば上限1の `A` / `😀` では、余り0.5に絵文字が収まらず自動折返しされます。この行頭 Backspace は `A` を消します。
-- 現在の段が完全に空欄の場合は従来の指定を維持し、前段末尾の1書記素を削除してカーソルを前段へ移動します。空段と下の本文はその位置に保持します。
-- Common の段間分配、Text の Safari/Chrome 入力経路、subkarte の実 Form で回帰を確認します。
-
-### v5lock.14の修正: 空行を詰めずに保持
-
-- v5lock.13 では、空行より前の本文を編集すると、分配計算がその空行を飛ばして後続本文を繰り上げる場合がありました。Enter で挿入した空段と、編集で完全に空になった段をその位置に残し、前方の文字の挿入・削除で詰めないようにします。
-- 完全に空の段で Backspace を押した場合も、前段末尾の1書記素を削除してカーソルを前段の削除位置へ移します。操作した空段は残し、その下の本文を繰り上げません。前段が1文字だけなら、削除後の0文字目へカーソルを移します。
-- 貼り付けた本文中の連続改行も空段として保持します。貼り付け文字列の末尾の改行だけは、従来どおり新しい空段を追加しません。Firefox などで入る入れ子の `<br>` は、エディター全体の末尾ではない限り Safari 用の補助 `<br>` として省略しません。
-- この空行保持は v5lock.14 に収録しました。上記の v5lock.13 の節は当時の公開版の動作を記録したものです。
-
-### v5lock.14の追加機能: 上下キーで本文欄を移動
-
-- Form の本文フローを有効にした `text` 欄では、カーソルの上下キーで同じ表示ページの前後の本文欄へ移動します。対象欄は `textN` の行番号順で選び、本文の値・保存履歴は変更しません。
-- 一つの欄の本文が複数行に表示される場合は、まず欄内で上下に移動し、先頭の表示行から上、または最後の表示行から下を押したときだけ隣欄へ移ります。移動後の横位置は表示上の位置へ近づけ、空欄・短い欄を通過しても元の列を保持します。クリックや他のキー操作で列の記憶を解除します。
-- 日本語変換中、範囲選択中、Shift・Command・Control・Option を押した上下キーはブラウザーに任せます。隣欄がない場合や表示されていない場合も標準のキー動作を維持します。この機能は v5lock.14 に収録しました。
-
-### v5lock.11の修正
-
-- 上限いっぱいの本文欄へキーボード・日本語変換・貼り付けで追記すると、元の欄の確定値が変わらず、編集DOMだけにあふれた文字が残る問題を修正しました。入力元の同期キャッシュを無効化し、元の欄と次の段の表示を確定値に揃えます。
-- 変換中は入力DOMを保持し、確定後に分配します。保存済みの長文・改行入り欄を保持する互換仕様は維持します。
-
-### v5lock.10の再レビュー修正
-
-- 表の伸縮による改ページ後は、元テンプレートのページ番号ではなく、実際に表示されているページごとに本文欄を判定します。別の表示ページへの分配と容量判定の漏れを修正しました。
-- `Form.setInputs()` は、表の配列値を既存のJSON文字列形式へ揃えてから、表示と本文分配の内部状態へ同じ値を渡します。後の本文編集で表が壊れる問題を修正しました。
-- 押し出し前保存を呼び出す前に待機状態を確立します。保存hookから同期的に別欄が変更されても、未保存の本文を確定せず、保存失敗時には本文を戻します。
-- subkarte側は入力確定待ち後から保存snapshot取得までの追加入力も検査します。ノート追加の描画待ち中に追記すると旧本文を保存して新ノートへ移動していた問題を修正しました。
-
-### 主な独自実装の場所とupstream取り込み時の注意
-
-- Common: `packages/common/src/textFlow.ts`（名前判定、幅計算、互換読み込み、純粋な分配計算、追加API型）
-- Text: `packages/schemas/src/text/textFlowEditor.ts`、`text/uiRender.ts`（contenteditableのinput/paste/IME/選択範囲と入力DOM保持）
-- UI: `packages/ui/src/textFlow.ts`、`Form.tsx`、`class.ts`、`components/Preview.tsx`、`components/Renderer.tsx`（一括更新、保存待ち・取消、カーソル、Undo/Redo）
-- Generator: `packages/generator/src/generate.ts`（旧キー補完を必須項目検査・PDF描画前に適用）
-
-upstream更新時はこれらを独自機能として維持し、[TEXT_FLOW.md](TEXT_FLOW.md) の仕様とcommon/schemas/ui/generatorのtextFlow回帰テストを確認してください。subkarte側の有効化、通知、履歴付き保存との連携も必要です。iPad Safariの日本語変換・音声入力の継続・キーボード保持は実機検証が必要です。
-
-v5lockのtarballはnpmに公開せず、7パッケージを同じ版でビルドし、GitHub Releaseのアセットとして提供します。公開時は検証済みtarballとチェックサムをReleaseに添付し、アプリはそのアセットURLを参照します。
-
-## v5固有差分をupstreamからマージするときの確認事項
-
-v5lock固有のバックポートには、コード内に `V5LOCK-BACKPORT-...` 形式の識別子を付けています。
-upstreamをマージするときは、次のコマンドで意図的な差分を先に確認してください。
-
-```bash
-rg "V5LOCK-BACKPORT" packages DEVELOPMENT_V5.md
-```
-
-### V5LOCK-BACKPORT-20260825-PDFJS-WORKER-ASSET
-
-- 対象: `packages/converter/src/index.browser.ts`
-- 症状: Angularの本番バンドルで`pdf2img`または`pdf2size`を呼ぶと、PDF.js Workerの取得に失敗する
-- 原因: `pdfjs-dist/legacy/build/pdf.worker.mjs`を`import.meta.url`から解決すると裸の`.mjs` URLが残り、Amplify HostingのSPA rewriteによりそのURLへ`index.html`が返る
-- v5lockでの修正: Subkarte / management-appがビルド時に配置する`assets/pdfjs/pdf.worker.min.js`を、`document.baseURI`基準で既定Workerとして使用する
-- メモリ方針: Workerをdata URLとしてConverterへ埋め込まず、低メモリiPadのメインバンドルへWorker文字列を常駐させない
-
-### V5LOCK-BACKPORT-20260824-MVT-PROP-PANEL-ORDER
-
-- 対象: `packages/schemas/src/multiVariableText/propPanel.ts`
-- 回帰テスト: `packages/schemas/__tests__/multiVariableTextPropPanel.test.ts`
-- 症状: Designerで用紙テンプレートを新規作成すると、`Failed to find Ant form placeholder row to create dynamic variables inputs.` で初期化が失敗する
-- 原因: 同期widget描画では、`mapDynamicVariables` が後続のプレースホルダーフィールドより先に呼ばれる場合がある
-- v5lockでの修正: 同じフォーム内に検索範囲を限定し、プレースホルダーがまだなければ現在の描画スタック後に一度だけ再試行する
-
-downstreamのsubkarteがv5lock修正版へ切り替わったら、subkarte側の `patches/@pdfme+schemas+5.5.11-v5lock.7.patch` は二重適用を避けるため削除する。
-
-確認コマンド:
-
-```bash
-npm run -w packages/schemas test -- --runTestsByPath __tests__/multiVariableTextPropPanel.test.ts --runInBand
-npm run build:schemas
-```
-
-### V5LOCK-BACKPORT-20260810-PAGE-CURSOR
-
-- 対象: `packages/ui/src/hooks.ts` の `useScrollPageCursor`
-- 回帰テスト: `packages/ui/__tests__/hooks.test.tsx`
-- 症状: Designerが画面上部以外に配置されていると、次ページボタンの1回目はページがグレーになるだけで、2回目にページ移動する
-- 原因: スクロールコンテナ内の相対座標 `scrollTop` に、viewport座標の `getBoundingClientRect().top` を加えてページ境界を計算していた
-- v5lockでの修正: ページ境界をスクロールコンテナ内の座標だけで計算する
-- upstreamとの関係: v6系では各ページの可視面積を使う `getMostVisiblePageIndex` 方式へ置き換えられている
-
-マージ時の扱い:
-
-1. マージ後も旧 `useScrollPageCursor` が残る場合は、このバックポートと回帰テストを維持する。
-2. v6系の可視面積方式が取り込まれた場合は、回帰テストが成功することを確認してから、このバックポート部分だけを削除してよい。
-3. downstreamのsubkarteがv5lock修正版へ切り替わったら、subkarte側の `patches/@pdfme+ui+5.5.10.patch` は二重適用を避けるため削除する。
-
-確認コマンド:
-
-```bash
-npm run -w packages/ui test -- --runTestsByPath __tests__/hooks.test.tsx --runInBand
-npm run build:ui
-```
-
-### V5LOCK-BACKPORT-20260823-SAFARI-PINCH-STABILITY
-
-- 対象: `packages/ui/src/class.ts`, `packages/ui/src/hooks.ts`, `packages/ui/src/components/Preview.tsx`, `packages/ui/src/components/Renderer.tsx`
-- 回帰テスト: `packages/ui/__tests__/hooks.test.tsx`, `packages/ui/__tests__/components/Renderer.test.tsx`
-- 症状: iPad Safari のネイティブピンチで Form のコンテナ寸法が通知されると、PDF 背景の再変換と plugin `ui()` の再実行が連鎖し、Fabric Canvas が破棄・再生成される
-- 原因: viewport との交差寸法を layout size として扱い、`size` を PDF 前処理・schema 初期化・plugin DOM の再生成依存に含めていた
-- v5lockでの修正:
-  1. ResizeObserver の layout box を使用し、同じ寸法の通知では `render()` しない
-  2. PDF 前処理を `template` / `maxZoom` の変更に限定し、`scale` は保持済み `pageSizes` と現在の `size` から同期計算する
-  3. Preview の schema 初期化を `template` / `inputs` の変更に限定する
-  4. `uninterruptedEditMode` plugin は Form / Viewer でも scale-only 変更時に既存 DOM を維持する
-
-downstream の Fabric plugin は `uninterruptedEditMode: true` を指定する。これにより実際の template、value、schema、options 変更では従来どおり `ui()` を再実行し、scale-only 変更だけを非破壊に扱う。
-
-確認コマンド:
-
-```bash
-npm run -w packages/ui test -- --runTestsByPath __tests__/hooks.test.tsx __tests__/components/Renderer.test.tsx --runInBand
-npm run build:ui
-```
-
-## 環境要件
-
-- **Node.js**: v22.17.0 を推奨
-- **npm**: Node.js v22 に付属する版を使用
-- **macOS (ARM64) の場合**: ネイティブ依存ライブラリのインストールが必要
-
-補足:
-
-- このリポジトリは Node.js v22.17.0 でビルドとテストを確認しています
-- Node.js v25 など別メジャーで作業した場合は、`canvas` のような native 依存を再インストールする必要があります
-- 同じ `node_modules` を別メジャーの Node.js で使い回すと、ABI 不一致でテストが落ちます
-
-## セットアップ
-
-### 1. リポジトリのクローン
-
-```bash
-git clone https://github.com/nasuadachi/pdfme-v5lock.git
+```sh
+git clone --branch nasu/v5.5 https://github.com/nasuadachi/pdfme-v5lock.git
 cd pdfme-v5lock
 ```
 
-### 2. ネイティブ依存ライブラリのインストール（macOS）
+[.nvmrc](.nvmrc) と CI は **Node.js 22.17.0** を使います。ルートの `engines.node` は `>=22.17.0 <23` です。macOS で `canvas` をソースからビルドする場合は、先に `brew install pkg-config cairo pango libpng jpeg giflib librsvg` を実行します。Node のメジャーを変更したときは、その版でネイティブ依存も再インストールしてください。
 
-`canvas` パッケージのビルドに以下のライブラリが必要です：
-
-```bash
-brew install pkg-config cairo pango libpng jpeg giflib librsvg
-```
-
-### 3. 依存パッケージのインストール
-
-```bash
+```sh
+nvm install
+nvm use
 npm install
-```
-
-`postinstall` スクリプトにより、ワークスペース間のリンクが自動設定されます。
-
-## ビルド
-
-全パッケージをビルドします：
-
-```bash
 npm run build
 ```
 
-ビルド順序は依存関係に基づいています：
+ルートの `postinstall` がワークスペースをリンクします。`build` は各 `dist` を消去し、`pdf-lib` → `common` → `converter` → `schemas` の順にビルドしてから、`generator`・`ui`・`manipulator` を並列にビルドします。初回ビルド後は `npm run build:schemas` などで個別に再ビルドできます。継続開発では、変更するワークスペースごとに別のターミナルで `npm run -w packages/common dev` や `npm run -w packages/ui dev` を実行します。[ルートのスクリプト](package.json)
 
-1. `clean` - 全パッケージの dist ディレクトリを削除
-2. `pdf-lib` → `common` → `converter` → `schemas` （順次）
-3. `generator` / `ui` / `manipulator` （並列）
+| パッケージ | 主な役割 |
+| --- | --- |
+| `@pdfme/pdf-lib` | PDF の読み書きと埋め込みリソースの管理 |
+| `@pdfme/common` | 共通型、テンプレート処理、本文の分配計算 |
+| `@pdfme/converter` | PDF の画像化、ページサイズ取得、画像からの PDF 生成 |
+| `@pdfme/schemas` | Text・表などの組み込みスキーマ、入力 UI、Designer のプロパティパネル |
+| `@pdfme/generator` | テンプレートと入力値からの PDF 生成 |
+| `@pdfme/ui` | Designer・Form・Viewer |
+| `@pdfme/manipulator` | 既存 PDF のページ操作 |
 
-個別パッケージのビルド：
+## テストとブラウザでの確認
 
-```bash
-npm run build:common
-npm run build:generator
-npm run build:ui
-# など
+ルートでビルド後、`npm test` で7ワークスペースのテスト、`npm run lint` で静的検査を実行します。`npm run prettier` は各パッケージのソースを整形して書き換えます。以下はフォーク固有の変更を確認するための個別テストです。`common` と `schemas` の通常のテストは Jest と Vitest の両方を起動するため、Jest のファイルを絞る場合は `npm exec` を使います。
+
+```sh
+# 本文の分配・文書容量・旧データの移行
+npm exec -w packages/common -- jest --runInBand --runTestsByPath \
+  __tests__/textFlow.test.ts __tests__/textFlowDocument.test.ts
+
+# Text の入力イベント、Designer のフィールド型変更と初期描画順
+npm exec -w packages/schemas -- jest --runInBand --runTestsByPath \
+  __tests__/textFlowEditor.test.ts __tests__/multiVariableTextPropPanel.test.ts
+
+# Form の保存・取消、カーソル、ページ追従、Safari の再描画
+npm test -w packages/ui -- --runInBand --runTestsByPath \
+  __tests__/textFlow.test.ts __tests__/documentTextFlow.test.ts __tests__/FormTextFlow.test.tsx \
+  __tests__/components/PreviewCaretNavigation.test.tsx __tests__/components/Renderer.test.tsx \
+  __tests__/hooks.test.tsx
+
+# PDF 生成前の旧入力キー補完
+npm test -w packages/generator -- --runTestsByPath __tests__/textFlow.test.ts
 ```
 
-## テスト
+描画のバックポートでは、`npm run compare:images:v6-reference` で generator と manipulator の v5.5 基準画像を v6 の参照画像と比較できます。[比較対象と差分の出力先](image-references/5f70376d/README.md)
 
-全パッケージのテストを実行：
+**Playground の起動制約**　Playground はワークスペース外にあり、ルートのビルド後に `playground/` で `npm install`、`npm run dev` を実行する構成です。`.18` の `dev` と `build` はサムネイル生成時に旧 `@pdfme/converter/cjs/src/index.node.js` を読み込みます。現行 Converter は ESM のみを出力するため、クリーンビルドではこの参照を解決できません。[Playground の起動スクリプト](playground/package.json)・[サムネイル生成](playground/scripts/generate-templates-thumbnail.mjs)
 
-```bash
-npm run test
-```
+本文入力とページ追従は上の Form・Preview の結合テストで確認できます。Safari の行頭 Backspace は macOS と iPadOS シミュレーターで確認されています。iPad の日本語変換・音声入力の継続・キーボード保持は、利用アプリを実機で確認してください。
 
-## 開発（ウォッチモード）
+## Form の本文を次の入力欄へ送る
 
-変更をリアルタイムで反映するには、各パッケージで `npm run dev` を実行します：
+本文フロー（`V5LOCK-CUSTOM-20261005-TEXT-FLOW`）は `.10` で導入したフォーク独自の機能です。Form に `options.textFlow.enabled: true` を指定すると、編集可能な `type: 'text'` のうち `text1`、`text02-8` などの欄を、行番号の数値順に使います。欠番は許容し、ゼロ埋めされた名前を保持します。日付・担当者などの欄は分配の対象外です。詳しい入力例と保存フックの実装例は [TEXT_FLOW.md](TEXT_FLOW.md) にあります。
 
-```bash
-# 別々のターミナルで実行
-npm run -w packages/common dev
-npm run -w packages/schemas dev
-npm run -w packages/generator dev
-npm run -w packages/ui dev
-```
+| Form の設定 | 動作 |
+| --- | --- |
+| `textFlow: { enabled: true }` | 表の伸縮による改ページ後も、現在の表示ページの本文欄に分配します。新規入力が収まらなければ、その操作全体を取り消します。 |
+| `crossPage: true` を追加 | 同じ入力レコードの全表示ページで本文欄を集め、行番号順に分配します。本文欄がない中間ページも扱えます。`text1` と `text01` のように行番号が重複すると、対象範囲（既定ではページ、ここでは文書）の分配を無効にして通知します。 |
+| `overflow: 'truncate'` を追加 | 収まる新規入力を確定し、超過分を `onNotice` の `type: 'truncated'` と `overflowText` で渡します。既定値は `'reject'` です。 |
 
-## Playground（ブラウザでの確認）
+たとえば `textFlow: { enabled: true, crossPage: true, overflow: 'truncate' }` で、空の3ページに各1,000文字の容量があれば、先頭からの全角4,000文字の音声入力のうち3,000文字を保持します。アプリは残り1,000文字を `overflowText` から取り出して表示・コピーできます。
 
-変更をブラウザで確認するには playground を使用します：
+### 編集とカーソル
 
-```bash
-cd playground
-npm install
-npm run dev
-```
+- 各欄の上限は名前末尾の正の整数（`text02-8` は8）、省略時は20です。ASCII・半角カナは0.5、全角文字・絵文字は1として数え、書記素の途中で切りません。日本語変換中は編集 DOM を維持し、確定後に分配します（`.10–.11`）。
+- 自動折返しでつながった本文は挿入・削除のたびに再分配します。明示改行は段落の境界です。行末の Enter は次の空段へカーソルを送り、既存の続きはその下へ送ります。空段や貼り付け中の連続改行は保持し、貼り付け末尾の改行だけは新しい空段を追加しません（`.12–.14`）。
+- 次段の行頭で Backspace を押すと、前段が上限未満の独立した段落なら境界だけを削除して連結します（`.15` 以降）。前段が満杯、または自動折返しの続きなら、前段末尾の1書記素を削除して連結します。現在の段が空なら、前段末尾の1書記素を削除してそこへカーソルを戻し、空段を保持します。Safari の行頭 Backspace は `keydown` だけが届く場合も処理します。
+- ページ内分配では上下キーで同じページの前後の欄へ移動できます（`.14`）。文書全体では、左右キーは欄の先頭・末尾、上下キーは先頭・最終の表示行から隣の欄へ移動し、上下移動では横位置を保持します。IME 変換中・範囲選択中・修飾キー付きの矢印操作はブラウザに任せます。
+- `crossPage: true` の `onProgress({ inputIndex, pageIndex, totalPages })` は確定した入力先を通知します（`pageIndex` は0始まり）。`.17` の Preview は実際のカーソル移動に合わせてページを表示するため、矢印キーだけでも追従し、遅れて完了した保存が新しいフォーカスや表示ページを巻き戻しません。
 
-各パッケージで `npm run dev` が実行されている状態では、コードの変更が playground に反映されます（UI パッケージは 5-10 秒かかる場合があります）。
+### 保存・互換性・PDF 出力
 
-## リンット・フォーマット
+- 既存の末尾本文が押し出される場合は、`overflow` の設定にかかわらず、利用アプリが `onBeforeDiscard` で操作前の `beforeInputs` を復元用の履歴とともに永続化します。フックがない場合、`false` を返した場合、または例外時は保留中の本文操作を取り消し、対象外の欄で行った編集は保持します。保存待ちの間、`getInputs()` で読める本文は直前の確定値です。確定後にまとめて `onChangeInput` を通知し、Undo/Redo も複数欄を一つの操作として扱います。
+- 通常の保存・PDF 出力・画面離脱では、`await form.whenInputsSettled()` の後で `form.getInputs()` を読みます。`onBeforeDiscard` 自身はこの待機の完了条件なので、フック内では引数の `beforeInputs` を直接保存します。
+- 自動折返しの境界は入力値の `__pdfme_text_flow_soft_after` に保存します。メタデータがない旧データは各行を独立した段落として扱い、文書全体への切り替え時には対応する旧ページ単位の境界を引き継ぎます。読み込み時に上限超過または改行入りだった本文は、編集後も1欄に保持します。この扱いは本文と一緒に移り、空になると解除されます。
+- Form・Viewer と Generator は、完全な名前（例 `text02-8`）が存在しない場合に旧キー（`text02`）から値を補います。完全な名前にある空文字も優先し、旧キー・対象外の値も保持します。保存データを PDF にする際は Generator にも `options.textFlow.enabled: true` を指定し、必須項目の検査前に補完を適用します。
 
-```bash
-npm run lint
-npm run prettier
-```
+本文フローを変更するときは、[Common の型と分配計算](packages/common/src/textFlow.ts)、[Text の入力処理](packages/schemas/src/text/textFlowEditor.ts)、[UI の履歴とカーソル制御](packages/ui/src/textFlow.ts)、[Form の確定処理](packages/ui/src/Form.tsx)、[Preview のページ切替](packages/ui/src/components/Preview.tsx)、[Generator の入力補完](packages/generator/src/generate.ts) を合わせて確認してください。
 
-## パッケージ構成
+## upstream を取り込む際の確認事項
 
-| パッケージ           | 説明                                |
-| -------------------- | ----------------------------------- |
-| `@pdfme/common`      | 共通型、ヘルパー、スキーマ定義      |
-| `@pdfme/pdf-lib`     | pdf-lib 用のラッパー                |
-| `@pdfme/converter`   | PDF と画像の相互変換                |
-| `@pdfme/schemas`     | テンプレートスキーマ                |
-| `@pdfme/generator`   | PDF 生成エンジン                    |
-| `@pdfme/manipulator` | PDF の操作（ページ追加・削除など）  |
-| `@pdfme/ui`          | React コンポーネント（エディタ UI） |
+`rg 'V5LOCK-BACKPORT' packages DEVELOPMENT_V5.md` でバックポートの識別名を探せます。本文フローと次の Designer の型変更ガードは、対象ファイルと回帰テストも照合してください。
+
+### V5LOCK-BACKPORT-20260824-MVT-PROP-PANEL-ORDER
+
+Designer の変数付きテキストには、発生条件の異なる2つの修正があります。`.8` ではテンプレートの新規作成時に変数入力用の行がまだ描画されていない場合、同じフォーム内のプレースホルダーを現在の描画の後に1回だけ探し直します。`.18` では型変更後に古いウィジェットが呼ばれた場合、`activeSchema.type` を最初に確認し、別の型なら新しい値や DOM に触れる前に終了します。[プロパティパネルの実装](packages/schemas/src/multiVariableText/propPanel.ts)・[両方の回帰テスト](packages/schemas/__tests__/multiVariableTextPropPanel.test.ts)
+
+### V5LOCK-BACKPORT-20260810-PAGE-CURSOR
+
+Designer が画面上部以外に配置されても、ページ送りが1回で反映されるよう、`useScrollPageCursor` は `scrollTop` とページ境界をスクロールコンテナ内の座標で比較します。v6 の可視面積方式（`getMostVisiblePageIndex`）を採用するときは、この配置条件の回帰テストを通してから旧計算を置き換えます。[ページ判定](packages/ui/src/hooks.ts)・[回帰テスト](packages/ui/__tests__/hooks.test.tsx)
+
+### V5LOCK-BACKPORT-20260823-SAFARI-PINCH-STABILITY
+
+旧型 iPad での PDF 前処理では、`pdf2size` の完了後に `pdf2img` を開始し、同時に開く PDF.js 文書を減らします（`.6`）。ピンチ中は ResizeObserver のレイアウト寸法を使い、サイズだけが変わった場合は保持済みのページ寸法から倍率を計算します（`.7`）。Form・Viewer の Fabric などのプラグインには `uninterruptedEditMode: true` を指定すると、倍率だけの変化では既存 DOM を保持し、値・schema・options が変わった場合は再描画します。[前処理](packages/ui/src/hooks.ts)・[Renderer の回帰テスト](packages/ui/__tests__/components/Renderer.test.tsx)
+
+Safari で生成済み PDF を繰り返しプレビューした際のメモリ増加は別途調査しています。Safari 本体とシミュレーターでの計測手順・当時の結果は [WebKit メモリ調査記録](CODEX_WEBKIT_MEMORY_LEAK_REPORT.md) を参照してください。
+
+### V5LOCK-BACKPORT-20260825-PDFJS-WORKER-ASSET
+
+ブラウザ版 Converter の `pdf2img` / `pdf2size` は、`document.baseURI` 基準の `assets/pdfjs/pdf.worker.min.js` から PDF.js Worker を読み込みます（`.9`）。利用アプリのビルドで対応する Worker をその場所へ配置し、本番環境の SPA 書き換えを経ても同じ URL が Worker の JavaScript を返すことを確認します。独立したアセットとして配信するため、低メモリ端末でも必要なときに読み込めます。[ブラウザ版 Converter](packages/converter/src/index.browser.ts)
+
+## 配布と利用アプリでの確認
+
+ルートで `npm run build` の後に `npm run pack:local` を実行すると、同一版の7個の `.tgz` が `dist-tarballs/pdfme/` に生成されます。検証用に出力先を変えるには `PACK_DEST` を指定します。subkarte などの実 Form で検証する場合は、利用する `@pdfme/*` を同じ版の tarball にそろえます。
+
+v5lock の配布先は GitHub Release です。バージョンをルート・7ワークスペース・ロックファイルでそろえ、`5.5.11-v5lock.18` のようなタグを push すると、配布ワークフローがビルドとパッケージテストを実行します。その後、該当版の tarball が7個あることを確認し、SHA-256 チェックサムとともに同じタグの Release に添付します。このフォークでは npm publish はスキップされます。[配布ワークフロー](.github/workflows/publish.yml)
+
+利用アプリは該当 Release のアセット URL を参照します。手動で検証する場合は、7個の tarball と同じ Release のチェックサムを同じディレクトリにダウンロードし、macOS ではそのディレクトリで `shasum -a 256 -c SHA256SUMS-v5lock.18.txt` を実行します。
