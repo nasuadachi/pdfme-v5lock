@@ -160,10 +160,11 @@ export const Font = z.record(
 
 export const Plugin = z
   .object({
-    ui: z.any(),
-    pdf: z.any(),
+    // Keep accepting plugin definitions that omit unused renderers or panel schemas.
+    ui: z.any().optional(),
+    pdf: z.any().optional(),
     propPanel: z.object({
-      schema: z.unknown(),
+      schema: z.unknown().optional(),
       widgets: z.record(z.string(), z.any()).optional(),
       defaultSchema: Schema,
     }),

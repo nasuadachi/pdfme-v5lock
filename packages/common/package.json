@@ -51,7 +51,7 @@
     "@pdfme/pdf-lib": "*",
     "acorn": "^8.16.0",
     "buffer": "^6.0.3",
-    "zod": "^4.3.6"
+    "zod": "^4.6.7"
   },
   "peerDependencies": {
     "antd": "^5.11.2",
