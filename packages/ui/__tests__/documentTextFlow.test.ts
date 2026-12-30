@@ -121,7 +121,7 @@ test('Japanese composition completes before cross-page distribution and truncati
   element.dispatchEvent(new InputEvent('input', { isComposing: true }));
   expect(f.commit).not.toHaveBeenCalled();
   element.dispatchEvent(new CompositionEvent('compositionend'));
-  await Promise.resolve();
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
   expect(f.inputs()[0]['text3-2']).toBe('おか');
   expect(f.notice).toHaveBeenCalledWith(expect.objectContaining({ overflowText: 'き' }));
   element.remove();

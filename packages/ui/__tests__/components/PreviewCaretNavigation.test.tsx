@@ -350,7 +350,7 @@ test('composition is distributed and followed only after compositionend', async 
   expect(f.commit).not.toHaveBeenCalled();
   await act(async () => {
     fireEvent.compositionEnd(f.editors[0]);
-    await Promise.resolve();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
   });
   expect(f.page()).toBe('2');
 });

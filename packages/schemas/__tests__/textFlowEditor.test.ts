@@ -7,6 +7,9 @@ import {
   setTextFlowSelection,
 } from '../src/text/textFlowEditor.js';
 
+// A confirmed composition is committed one task later; see textFlowEditor.ts.
+const compositionSettled = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
 describe('flowing Text native editor', () => {
   let element: HTMLDivElement;
   let editor: TextFlowEditor;
@@ -144,11 +147,63 @@ describe('flowing Text native editor', () => {
     expect(document.activeElement).toBe(element);
     element.dispatchEvent(new CompositionEvent('compositionend'));
     element.dispatchEvent(new InputEvent('input', { inputType: 'insertText' }));
-    await Promise.resolve();
+    await compositionSettled();
     expect(commitEdit).toHaveBeenCalledTimes(1);
     expect(commitEdit).toHaveBeenCalledWith(
       expect.objectContaining({ value: '前変換', beforeSelection: { anchor: 1, focus: 1 } }),
     );
+  });
+
+  it('waits for the composition that the confirming key starts next, then commits the chain once', async () => {
+    element.textContent = '前';
+    setTextFlowSelection(element, { anchor: 1, focus: 1 });
+    element.dispatchEvent(new CompositionEvent('compositionstart'));
+    element.textContent = '前変換';
+    element.dispatchEvent(new CompositionEvent('compositionend'));
+    // Typing during conversion confirms the text and starts the next composition
+    // before any task can run. The row must stay untouched for that composition.
+    await Promise.resolve();
+    expect(commitEdit).not.toHaveBeenCalled();
+    expect(editor.isComposing()).toBe(true);
+    element.dispatchEvent(new CompositionEvent('compositionstart'));
+    element.textContent = '前変換。';
+    setTextFlowSelection(element, { anchor: 4, focus: 4 });
+    element.dispatchEvent(
+      new InputEvent('input', { inputType: 'insertCompositionText', isComposing: true }),
+    );
+    await compositionSettled();
+    expect(commitEdit).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(element);
+    element.dispatchEvent(new CompositionEvent('compositionend'));
+    await compositionSettled();
+    expect(commitEdit).toHaveBeenCalledTimes(1);
+    expect(commitEdit).toHaveBeenCalledWith(
+      expect.objectContaining({ value: '前変換。', beforeSelection: { anchor: 1, focus: 1 } }),
+    );
+    expect(editor.isComposing()).toBe(false);
+  });
+
+  it('commits a confirmed composition at once when the editor loses focus or another key follows', async () => {
+    element.dispatchEvent(new CompositionEvent('compositionstart'));
+    element.textContent = '変換';
+    element.dispatchEvent(new CompositionEvent('compositionend'));
+    element.dispatchEvent(new FocusEvent('blur'));
+    expect(commitEdit).toHaveBeenCalledTimes(1);
+    expect(commitEdit).toHaveBeenLastCalledWith(expect.objectContaining({ value: '変換' }));
+    await compositionSettled();
+    expect(commitEdit).toHaveBeenCalledTimes(1);
+
+    element.dispatchEvent(new CompositionEvent('compositionstart'));
+    element.textContent = '変換次';
+    element.dispatchEvent(new CompositionEvent('compositionend'));
+    // The key an IME is still handling may start another composition.
+    element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Process', keyCode: 229 }));
+    expect(commitEdit).toHaveBeenCalledTimes(1);
+    element.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }));
+    expect(commitEdit).toHaveBeenCalledTimes(2);
+    expect(commitEdit).toHaveBeenLastCalledWith(expect.objectContaining({ value: '変換次' }));
+    await compositionSettled();
+    expect(commitEdit).toHaveBeenCalledTimes(2);
   });
 
   it('preserves backwards selection while receiving a value update', () => {
@@ -166,7 +221,7 @@ describe('flowing Text native editor', () => {
     editor.setValue('操作前', { anchor: 3, focus: 3 });
     expect(element.textContent).toBe('操作前変換中');
     element.dispatchEvent(new CompositionEvent('compositionend'));
-    await Promise.resolve();
+    await compositionSettled();
     expect(element.textContent).toBe('操作前');
     expect(commitEdit).not.toHaveBeenCalled();
   });

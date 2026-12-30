@@ -494,13 +494,14 @@ export class TextFlowController {
       name: result.selection.name,
       selection: { anchor: result.selection.anchor, focus: result.selection.focus },
     };
+    const source = this.editors.get(editorKey(inputIndex, pageIndex, sourceName));
+    // A late final IME input may target the original row after composition
+    // already moved the caret, and a composition confirmed by leaving the row
+    // commits after focus has gone elsewhere. Do not steal focus back.
+    const sourceActive =
+      !source?.element || source.element.ownerDocument.activeElement === source.element;
     if (result.changes.length === 0) {
       this.state = after;
-      const source = this.editors.get(editorKey(inputIndex, pageIndex, sourceName));
-      // A late final IME input may target the original row after composition
-      // already moved the caret. Normalize that row without stealing focus back.
-      const sourceActive =
-        !source?.element || source.element.ownerDocument.activeElement === source.element;
       this.syncEditors(sourceActive ? afterFocus : undefined, sourceActive);
       this.notifyProgress(afterFocus);
       this.notifyTruncated(result.truncated, afterFocus);
@@ -511,17 +512,20 @@ export class TextFlowController {
     // Bound memory retained for undo, including legacy paragraphs and discarded rows.
     if (this.undoHistory.length > 100) this.undoHistory.shift();
     this.redoHistory = [];
-    this.apply({
-      ...history,
-      id: String(++this.sequence),
-      inputIndex,
-      pageIndex,
-      sourceName,
-      discarded: result.discarded,
-      truncated: result.truncated,
-      undo: [...this.undoHistory],
-      redo: [],
-    });
+    this.apply(
+      {
+        ...history,
+        id: String(++this.sequence),
+        inputIndex,
+        pageIndex,
+        sourceName,
+        discarded: result.discarded,
+        truncated: result.truncated,
+        undo: [...this.undoHistory],
+        redo: [],
+      },
+      sourceActive,
+    );
   }
 
   /** Ordinary fields use the same queue so pending flow commits cannot overwrite them. */
@@ -586,9 +590,9 @@ export class TextFlowController {
     });
   }
 
-  private apply(transaction: Transaction) {
+  private apply(transaction: Transaction, moveFocus = true) {
     this.state = copySnapshot(transaction.after);
-    this.syncEditors(transaction.afterFocus);
+    this.syncEditors(transaction.afterFocus, moveFocus);
     if (!this.draining && transaction.discarded.length === 0) {
       this.commitTransaction(transaction);
       return;

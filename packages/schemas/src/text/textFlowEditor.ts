@@ -187,6 +187,7 @@ export const bindTextFlowEditor = (
   let compositionSelection = beforeSelection;
   let deferredValue: { value: string; selection?: TextFlowSelection; legacy: boolean } | undefined;
   let ignoreBackwardBeforeInput = false;
+  let compositionCommit: ReturnType<typeof setTimeout> | undefined;
 
   const updateValue = (value: string, selection?: TextFlowSelection, legacy = binding.isLegacy) => {
     if (composing || endingComposition) {
@@ -253,6 +254,7 @@ export const bindTextFlowEditor = (
     beforeSelection = readTextFlowSelection(element);
     if (event.inputType === 'historyUndo' || event.inputType === 'historyRedo') {
       event.preventDefault();
+      flushCompositionCommit();
       if (event.inputType === 'historyUndo') binding.undo?.();
       else binding.redo?.();
     } else if (
@@ -271,26 +273,47 @@ export const bindTextFlowEditor = (
     if (composing || endingComposition || inputEvent.isComposing) return;
     commit(inputEvent.inputType);
   };
+  const finishComposition = () => {
+    compositionCommit = undefined;
+    endingComposition = false;
+    if (!element.isConnected || composing) return;
+    if (deferredValue) {
+      const restored = deferredValue;
+      deferredValue = undefined;
+      updateValue(restored.value, restored.selection, restored.legacy);
+      return;
+    }
+    commit('insertFromComposition', compositionSelection);
+  };
+  /** Commit a confirmed composition now. Returns whether one was waiting. */
+  const flushCompositionCommit = (): boolean => {
+    if (compositionCommit === undefined) return false;
+    clearTimeout(compositionCommit);
+    finishComposition();
+    return true;
+  };
   const compositionStart = () => {
+    if (compositionCommit !== undefined) {
+      // Typing during conversion confirms the previous text and starts the next
+      // composition from the same key. Keep one undo origin for that chain.
+      clearTimeout(compositionCommit);
+      compositionCommit = undefined;
+      endingComposition = false;
+    } else compositionSelection = readTextFlowSelection(element);
     composing = true;
-    compositionSelection = readTextFlowSelection(element);
   };
   const compositionEnd = () => {
     composing = false;
     endingComposition = true;
     // Safari and Chrome differ in whether final input precedes compositionend.
     // Read once after both events, without touching the active IME DOM.
-    queueMicrotask(() => {
-      endingComposition = false;
-      if (!element.isConnected || composing) return;
-      if (deferredValue) {
-        const restored = deferredValue;
-        deferredValue = undefined;
-        updateValue(restored.value, restored.selection, restored.legacy);
-        return;
-      }
-      commit('insertFromComposition', compositionSelection);
-    });
+    // A microtask would run before the composition that the same key starts
+    // next. Moving the caret to another row at that point leaves the browser
+    // and the OS IME out of step: the new text is never confirmed and Enter
+    // only adds line breaks. Wait one task so that composition can claim this
+    // editor first; distribution then follows its confirmation.
+    if (compositionCommit !== undefined) clearTimeout(compositionCommit);
+    compositionCommit = setTimeout(finishComposition, 0);
   };
   const paste = (event: ClipboardEvent) => {
     if (composing || endingComposition) return;
@@ -312,6 +335,15 @@ export const bindTextFlowEditor = (
   };
   const keyDown = (event: KeyboardEvent) => {
     if (composing || event.isComposing) return;
+    // Keys the IME handles (229) may start the next composition; leave the
+    // waiting commit to it. Any other key acts on the confirmed text.
+    if (
+      event.keyCode !== 229 &&
+      event.key !== 'Process' &&
+      flushCompositionCommit() &&
+      element.ownerDocument.activeElement !== element
+    )
+      return;
     const verticalArrow = event.key === 'ArrowUp' || event.key === 'ArrowDown';
     if (
       !verticalArrow ||
@@ -413,6 +445,11 @@ export const bindTextFlowEditor = (
     binding.clearVerticalNavigation?.();
     rememberSelection();
   };
+  // No composition can follow in an editor that lost focus. Commit before a
+  // click handler saves or leaves the form.
+  const blur = () => {
+    flushCompositionCommit();
+  };
   element.addEventListener('beforeinput', beforeInput);
   element.addEventListener('input', input);
   element.addEventListener('compositionstart', compositionStart);
@@ -422,8 +459,11 @@ export const bindTextFlowEditor = (
   element.addEventListener('focus', rememberManualSelection);
   element.addEventListener('pointerup', rememberManualSelection);
   element.addEventListener('keyup', rememberSelection);
+  element.addEventListener('blur', blur);
   return () => {
+    flushCompositionCommit();
     unregister();
+    element.removeEventListener('blur', blur);
     element.removeEventListener('beforeinput', beforeInput);
     element.removeEventListener('input', input);
     element.removeEventListener('compositionstart', compositionStart);

@@ -16,6 +16,9 @@ const { bindTextFlowEditor, readTextFlowText, readTextFlowSelection, setTextFlow
     setTextFlowSelection: (element: HTMLElement, selection: TextFlowSelection) => void;
   }>('../../schemas/src/text/textFlowEditor');
 
+// A confirmed composition is committed one task later; see textFlowEditor.ts.
+const compositionSettled = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
 const exactTwenty = 'だけです。あうあうあーついかついかついか';
 const appended = 'あうあうあーついかついかついか追加追加';
 const cleanups: Array<() => void> = [];
@@ -309,7 +312,7 @@ test('IME keeps its draft and focus until confirmation, then normalizes a full s
   expect(f.commit).not.toHaveBeenCalled();
   f.source.dispatchEvent(new CompositionEvent('compositionend'));
   expect(document.activeElement).toBe(f.source);
-  await Promise.resolve();
+  await compositionSettled();
 
   expect(f.inputs().text06).toBe(exactTwenty);
   expect(f.inputs().text07).toBe('追加');
@@ -349,12 +352,61 @@ test('typing Japanese text character by character from a short saved row matches
   expect(typed.inputs().text07).toBe('追加追加');
 });
 
+test('typing during conversion keeps the next composition in the source row and distributes after it is confirmed', async () => {
+  const f = make(exactTwenty);
+  f.source.dispatchEvent(new CompositionEvent('compositionstart'));
+  input(f.source, exactTwenty + '追加', true);
+  // One key confirms the conversion and starts the next composition.
+  f.source.dispatchEvent(new CompositionEvent('compositionend'));
+  await Promise.resolve();
+  expect(document.activeElement).toBe(f.source);
+  expect(readTextFlowText(f.source)).toBe(exactTwenty + '追加');
+  expect(f.commit).not.toHaveBeenCalled();
+  f.source.dispatchEvent(new CompositionEvent('compositionstart'));
+  input(f.source, exactTwenty + '追加。', true);
+  await compositionSettled();
+  expect(document.activeElement).toBe(f.source);
+  expect(readTextFlowText(f.source)).toBe(exactTwenty + '追加。');
+  expect(f.inputs().text07).toBe('');
+  expect(f.commit).not.toHaveBeenCalled();
+
+  f.source.dispatchEvent(new CompositionEvent('compositionend'));
+  await compositionSettled();
+
+  expect(f.inputs().text06).toBe(exactTwenty);
+  expect(f.inputs().text07).toBe('追加。');
+  f.expectSynchronized();
+  expect(document.activeElement).toBe(f.next);
+  expect(readTextFlowSelection(f.next)).toEqual(caret(3));
+  expect(f.commit).toHaveBeenCalledTimes(1);
+});
+
+test('a composition confirmed by leaving the row is distributed without stealing focus back', async () => {
+  const f = make(exactTwenty);
+  const other = document.createElement('button');
+  document.body.appendChild(other);
+  cleanups.push(() => other.remove());
+  f.source.dispatchEvent(new CompositionEvent('compositionstart'));
+  input(f.source, exactTwenty + '追加', true);
+  f.source.dispatchEvent(new CompositionEvent('compositionend'));
+  other.focus();
+
+  // The click that follows may save or leave the form, so nothing waits.
+  expect(f.inputs().text06).toBe(exactTwenty);
+  expect(f.inputs().text07).toBe('追加');
+  expect(document.activeElement).toBe(other);
+  await compositionSettled();
+  f.expectSynchronized();
+  expect(document.activeElement).toBe(other);
+  expect(f.commit).toHaveBeenCalledTimes(1);
+});
+
 test('a late unchanged native input normalizes its markup without stealing the next row caret or committing twice', async () => {
   const f = make(exactTwenty);
   f.source.dispatchEvent(new CompositionEvent('compositionstart'));
   input(f.source, exactTwenty + '追加', true);
   f.source.dispatchEvent(new CompositionEvent('compositionend'));
-  await Promise.resolve();
+  await compositionSettled();
   expect(document.activeElement).toBe(f.next);
   f.source.innerHTML = `<span>${exactTwenty}</span>`;
 
@@ -376,7 +428,7 @@ test('loaded overlimit or multiline legacy text remains in its field after confi
     f.source.dispatchEvent(new CompositionEvent('compositionstart'));
     input(f.source, value + '追加', true);
     f.source.dispatchEvent(new CompositionEvent('compositionend'));
-    await Promise.resolve();
+    await compositionSettled();
 
     expect(f.inputs().text06).toBe(value + '追加');
     expect(f.inputs().text07).toBe('');
